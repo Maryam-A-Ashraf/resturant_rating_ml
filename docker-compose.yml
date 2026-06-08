@@ -1,0 +1,79 @@
+version: "3.9"
+
+services:
+
+  # ── ML Dashboard (Dash + Plotly) ───────────────────────────────────────────
+  dashboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: restaurant_ml_dashboard
+    ports:
+      - "8050:8050"
+    environment:
+      - PORT=8050
+      - DEBUG=false
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+    volumes:
+      # Mount models dir so you can retrain without rebuilding image
+      - ./models:/app/models
+      - ./data:/app/data
+    depends_on:
+      - mlflow
+    restart: unless-stopped
+    networks:
+      - ml_network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8050')"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  # ── MLflow Tracking Server ─────────────────────────────────────────────────
+  mlflow:
+    image: python:3.11-slim
+    container_name: restaurant_mlflow
+    working_dir: /mlflow
+    command: >
+      bash -c "pip install mlflow==2.12.1 -q &&
+               mlflow server
+               --host 0.0.0.0
+               --port 5000
+               --backend-store-uri sqlite:///mlflow.db
+               --default-artifact-root /mlflow/artifacts"
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow_data:/mlflow
+    restart: unless-stopped
+    networks:
+      - ml_network
+
+  # ── Training job (one-off, run with: docker compose run trainer) ───────────
+  trainer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: restaurant_trainer
+    command: python src/run_training.py
+    environment:
+      - MLFLOW_TRACKING_URI=http://mlflow:5000
+    volumes:
+      - ./models:/app/models
+      - ./data:/app/data
+    depends_on:
+      - mlflow
+    networks:
+      - ml_network
+    profiles:
+      - train   # Only starts when: docker compose --profile train up trainer
+
+volumes:
+  mlflow_data:
+
+networks:
+  ml_network:
+    driver: bridge
